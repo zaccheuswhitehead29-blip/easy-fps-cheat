@@ -1,0 +1,490 @@
+--[[ -------------------------------------------------------------
+   SP UI – All‑in‑One LocalScript
+   Features:
+   • Draggable UI window (title bar)
+   • Lock‑On system (finds nearest player within range)
+   • Aim‑Assist with adjustable strength
+   • ESP (highlight) with optional opposite‑team filter
+   • Minimize / maximize button
+   • Clean UI layout with SP branding
+---------------------------------------------------------------]]
+
+-- Services -------------------------------------------------------
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local UserInputService  = game:GetService("UserInputService")
+local TweenService      = game:GetService("TweenService")
+local LocalPlayer       = Players.LocalPlayer
+local Camera            = workspace.CurrentCamera
+
+-- Configuration --------------------------------------------------
+local Config = {
+ Version           = "1.0.0",
+ LockOnRange      = 300,                      -- studs
+ ESPFill           = Color3.fromRGB(255,0,0),   -- red
+ ESPOppositeFill  = Color3.fromRGB(0,255,0),   -- green
+ DefaultAimStrength = 50,                     -- 0‑100 slider range
+ CameraSmoothing  = 0.15,
+
+ UITheme = {
+  Background  = Color3.fromRGB(0,0,0),
+  Accent      = Color3.fromRGB(35,122,255),
+  AccentDark  = Color3.fromRGB(20,80,180),
+  Text        = Color3.fromRGB(255,255,255),
+ },
+}
+
+-- Runtime state -------------------------------------------------
+local State = {
+ LockOnEnabled   = false,
+ LockedTarget    = nil,
+ AimEnabled      = false,
+ AimStrength     = Config.DefaultAimStrength/100,  -- 0‑1
+ ESPEnabled      = false,
+ ESPOpposite     = false,
+ Minimized       = false,
+
+ IsDragging      = false,
+ DragStart       = nil,
+ DragStartPos    = nil,
+}
+
+-- UI references -------------------------------------------------
+local UI = {}
+
+-- -----------------------------------------------------------------
+-- Helper: UI creation
+-- -----------------------------------------------------------------
+local function createUI()
+ -- ScreenGui -------------------------------------------------
+ local screenGui = Instance.new("ScreenGui")
+ screenGui.Name = "SP_UI"
+ screenGui.ResetOnSpawn = false
+ screenGui.IgnoreGuiInset = true
+ screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+ -- Main frame -----------------------------------------------
+ local main = Instance.new("Frame")
+ main.Name = "Main"
+ main.Size = UDim2.new(0, 320, 0, 380)
+ main.Position = UDim2.new(0.75, -320, 0.06, 0)  -- top‑right corner
+ main.AnchorPoint = Vector2.new(1,0)
+ main.BackgroundColor3 = Config.UITheme.Background
+ main.BorderSizePixel = 0
+ main.Parent = screenGui
+ Instance.new("UICorner", main).CornerRadius = UDim.new(0,10)
+
+ -- Title bar (draggable) ------------------------------------
+ local titleBar = Instance.new("Frame")
+ titleBar.Name = "TitleBar"
+ titleBar.Size = UDim2.new(1,0,0,36)
+ titleBar.BackgroundTransparency = 1
+ titleBar.Active = true
+ titleBar.Draggable = false
+ titleBar.Parent = main
+
+ -- Title label -----------------------------------------------
+ local titleLabel = Instance.new("TextLabel", titleBar)
+ titleLabel.Name = "Title"
+ titleLabel.Size = UDim2.new(0.6,-10,1,0)
+ titleLabel.Position = UDim2.new(0,12,0,0)
+ titleLabel.BackgroundTransparency = 1
+ titleLabel.Text = "SP Menu"
+ titleLabel.TextColor3 = Config.UITheme.Text
+ titleLabel.Font = Enum.Font.GothamBold
+ titleLabel.TextSize = 18
+ titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+ -- SP branding label -----------------------------------------
+ local spLabel = Instance.new("TextLabel", titleBar)
+ spLabel.Name = "SPLabel"
+ spLabel.Size = UDim2.new(0,60,1,0)
+ spLabel.Position = UDim2.new(1,-72,0,0)
+ spLabel.BackgroundTransparency = 1
+ spLabel.Text = "SP"
+ spLabel.TextColor3 = Config.UITheme.Accent
+ spLabel.Font = Enum.Font.GothamBlack
+ spLabel.TextSize = 18
+ spLabel.TextXAlignment = Enum.TextXAlignment.Right
+
+ -- Minimize button -------------------------------------------
+ local minBtn = Instance.new("TextButton", titleBar)
+ minBtn.Name = "MinBtn"
+ minBtn.Size = UDim2.new(0,28,0,24)
+ minBtn.Position = UDim2.new(1,-34,0,6)
+ minBtn.AnchorPoint = Vector2.new(1,0)
+ minBtn.BackgroundColor3 = Config.UITheme.AccentDark
+ minBtn.Text = "-"
+ minBtn.TextColor3 = Color3.new(1,1,1)
+ minBtn.Font = Enum.Font.GothamBold
+ minBtn.TextSize = 20
+ minBtn.AutoButtonColor = true
+ minBtn.BorderSizePixel = 0
+ Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0,6)
+
+ -- Content area ----------------------------------------------
+ local content = Instance.new("Frame")
+ content.Name = "Content"
+ content.Position = UDim2.new(0,12,0,46)
+ content.Size = UDim2.new(1,-24,1,-58)
+ content.BackgroundTransparency = 1
+ content.Parent = main
+
+ -- Utility: toggle creator ------------------------------------
+ local function createToggle(yPos, labelText, defaultState)
+  local frame = Instance.new("Frame", content)
+  frame.Size = UDim2.new(1,0,0,30)
+  frame.Position = UDim2.new(0,0,0,yPos)
+  frame.BackgroundTransparency = 1
+
+  local label = Instance.new("TextLabel", frame)
+  label.Size = UDim2.new(0.7,0,1,0)
+  label.Position = UDim2.new(0,0,0,0)
+  label.BackgroundTransparency = 1
+  label.Text = labelText
+  label.TextColor3 = Config.UITheme.Text
+  label.Font = Enum.Font.Gotham
+  label.TextSize = 14
+  label.TextXAlignment = Enum.TextXAlignment.Left
+
+  local btn = Instance.new("TextButton", frame)
+  btn.Size = UDim2.new(0,50,0,20)
+  btn.Position = UDim2.new(1,-50,0.5,-10)
+  btn.BackgroundColor3 = defaultState and Config.UITheme.Accent or Color3.fromRGB(60,60,60)
+  btn.Text = defaultState and "ON" or "OFF"
+  btn.TextColor3 = Color3.new(1,1,1)
+  btn.Font = Enum.Font.GothamBold
+  btn.TextSize = 12
+  btn.BorderSizePixel = 0
+  Instance.new("UICorner", btn).CornerRadius = UDim.new(0,4)
+
+  return frame, btn
+ end
+
+ -- Utility: slider creator ------------------------------------
+ local function createSlider(yPos, labelText, defVal, minVal, maxVal)
+  local frame = Instance.new("Frame", content)
+  frame.Size = UDim2.new(1,0,0,40)
+  frame.Position = UDim2.new(0,0,0,yPos)
+  frame.BackgroundTransparency = 1
+
+  local label = Instance.new("TextLabel", frame)
+  label.Size = UDim2.new(1,0,0,20)
+  label.Position = UDim2.new(0,0,0,0)
+  label.BackgroundTransparency = 1
+  label.Text = labelText
+  label.TextColor3 = Config.UITheme.Text
+  label.Font = Enum.Font.Gotham
+  label.TextSize = 14
+  label.TextXAlignment = Enum.TextXAlignment.Left
+
+  local bg = Instance.new("Frame", frame)
+  bg.Size = UDim2.new(1,0,0,8)
+  bg.Position = UDim2.new(0,0,0,22)
+  bg.BackgroundColor3 = Color3.fromRGB(60,60,60)
+  bg.BorderSizePixel = 0
+  Instance.new("UICorner", bg).CornerRadius = UDim.new(0,4)
+
+  local fill = Instance.new("Frame", bg)
+  fill.Size = UDim2.new((defVal-minVal)/(maxVal-minVal),0,1,0)
+  fill.Position = UDim2.new(0,0,0,0)
+  fill.BackgroundColor3 = Config.UITheme.Accent
+  fill.BorderSizePixel = 0
+  Instance.new("UICorner", fill).CornerRadius = UDim.new(0,4)
+
+  local btn = Instance.new("TextButton", bg)
+  btn.Size = UDim2.new(0,16,0,16)
+  btn.Position = UDim2.new((defVal-minVal)/(maxVal-minVal),-8,0.5,-8)
+  btn.BackgroundColor3 = Config.UITheme.AccentDark
+  btn.Text = ""
+  btn.BorderSizePixel = 0
+  Instance.new("UICorner", btn).CornerRadius = UDim.new(0,8)
+
+  return frame, fill, btn, bg, {min=minVal, max=maxVal}
+ end
+
+ -- Build UI elements -----------------------------------------
+ local y = 0
+ local _, lockOnBtn = createToggle(y, "Lock On", State.LockOnEnabled)   y = y + 35
+ local _, aimBtn = createToggle(y, "Aim Assist", State.AimEnabled)    y = y + 35
+ local _, aimFill, aimBtnSlider, aimBg, aimRange = createSlider(y, "Aim Strength", Config.DefaultAimStrength, 0, 100) y = y + 45
+ local _, espBtn = createToggle(y, "ESP", State.ESPEnabled)          y = y + 35
+ local _, espOppBtn = createToggle(y, "ESP Opposite Team", State.ESPOpposite) y = y + 35
+
+ -- Store references for later use
+ UI = {
+  ScreenGui      = screenGui,
+  Main           = main,
+  TitleBar       = titleBar,
+  Content        = content,
+  MinBtn         = minBtn,
+
+  LockOnBtn      = lockOnBtn,
+  AimBtn         = aimBtn,
+  AimSliderFill  = aimFill,
+  AimSliderBtn   = aimBtnSlider,
+  AimSliderBg    = aimBg,
+  AimSliderRange = aimRange,
+
+  ESPBtn         = espBtn,
+  ESPOppBtn      = espOppBtn,
+ }
+end
+
+-- -----------------------------------------------------------------
+-- Helper: Find nearest target for Lock‑On
+-- -----------------------------------------------------------------
+local function findNearestTarget()
+ local char = LocalPlayer.Character
+ if not char then return nil end
+
+ local hrp = char:FindFirstChild("HumanoidRootPart")
+ if not hrp then return nil end
+
+ local myPos = hrp.Position
+ local nearest = nil
+ local bestDist = Config.LockOnRange
+
+ for _, plr in ipairs(Players:GetPlayers()) do
+  if plr ~= LocalPlayer then
+   local tgtChar = plr.Character
+   if tgtChar then
+    local tgtHum = tgtChar:FindFirstChildOfClass("Humanoid")
+    local tgtRoot = tgtChar:FindFirstChild("HumanoidRootPart")
+    if tgtHum and tgtHum.Health > 0 and tgtRoot then
+     local dist = (myPos - tgtRoot.Position).Magnitude
+     if dist < bestDist then
+      bestDist = dist
+      nearest = tgtRoot
+     end
+    end
+   end
+  end
+ end
+ return nearest
+end
+
+-- -----------------------------------------------------------------
+-- ESP handling
+-- -----------------------------------------------------------------
+local espHighlights = {}
+
+local function clearESP()
+ for _, h in ipairs(espHighlights) do
+  h:Destroy()
+ end
+ espHighlights = {}
+end
+
+local function updateESP()
+ clearESP()
+ if not State.ESPEnabled then return end
+
+ local myTeam = LocalPlayer.Team
+ for _, plr in ipairs(Players:GetPlayers()) do
+  if plr ~= LocalPlayer then
+   local char = plr.Character
+   if char then
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health > 0 then
+     local shouldShow = not State.ESPOpposite or (myTeam and plr.Team ~= myTeam)
+     if shouldShow then
+      local hl = Instance.new("Highlight")
+      hl.FillColor = State.ESPOpposite and Config.ESPOppositeFill or Config.ESPFill
+      hl.FillTransparency = 0.3
+      hl.OutlineTransparency = 0
+      hl.Parent = char
+      table.insert(espHighlights, hl)
+     end
+    end
+   end
+  end
+ end
+end
+
+-- -----------------------------------------------------------------
+-- UI button state sync
+-- -----------------------------------------------------------------
+local function syncButton(button, enabled)
+ if not button then return end
+ button.BackgroundColor3 = enabled and Config.UITheme.Accent or Color3.fromRGB(60,60,60)
+ button.Text = enabled and "ON" or "OFF"
+end
+
+local function updateButtonStates()
+ syncButton(UI.LockOnBtn,  State.LockOnEnabled)
+ syncButton(UI.AimBtn,    State.AimEnabled)
+ syncButton(UI.ESPBtn,    State.ESPEnabled)
+ syncButton(UI.ESPOppBtn, State.ESPOpposite)
+end
+
+-- -----------------------------------------------------------------
+-- Dragging logic (title bar)
+-- -----------------------------------------------------------------
+local function enableDragging()
+ if not UI.TitleBar then return end
+ UI.TitleBar.InputBegan:Connect(function(inp)
+  if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+   State.IsDragging = true
+   State.DragStart = inp.Position
+   State.DragStartPos = UI.Main.Position
+   UserInputService.MouseIconEnabled = false
+  end
+ end)
+
+ UserInputService.InputChanged:Connect(function(inp)
+  if State.IsDragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
+   local delta = inp.Position - State.DragStart
+   local newPos = UDim2.new(
+    State.DragStartPos.X.Scale,
+    State.DragStartPos.X.Offset + delta.X,
+    State.DragStartPos.Y.Scale,
+    State.DragStartPos.Y.Offset + delta.Y
+   )
+
+   -- Clamp to screen bounds
+   local screen = workspace.CurrentCamera.ViewportSize
+   local size = UI.Main.AbsoluteSize
+   newPos.X.Offset = math.clamp(newPos.X.Offset, 0, screen.X - size.X)
+   newPos.Y.Offset = math.clamp(newPos.Y.Offset, 0, screen.Y - size.Y)
+
+   UI.Main.Position = newPos
+  end
+ end)
+
+ UserInputService.InputEnded:Connect(function(inp)
+  if inp.UserInputType == Enum.UserInputType.MouseButton1 and State.IsDragging then
+   State.IsDragging = false
+   UserInputService.MouseIconEnabled = true
+  end
+ end)
+end
+
+-- -----------------------------------------------------------------
+-- Minimize / maximize
+-- -----------------------------------------------------------------
+local function enableMinimize()
+ if not UI.MinBtn then return end
+ UI.MinBtn.MouseButton1Click:Connect(function()
+  State.Minimized = not State.Minimized
+  UI.MinBtn.Text = State.Minimized and "+" or "-"
+
+  if State.Minimized then
+   UI.Content.Visible = false
+   UI.Main.Size = UDim2.new(0, 320, 0, 36)
+  else
+   UI.Content.Visible = true
+   UI.Main.Size = UDim2.new(0, 320, 0, 380)
+  end
+ end)
+end
+
+-- -----------------------------------------------------------------
+-- Button interactions
+-- -----------------------------------------------------------------
+local function enableButtons()
+ -- Lock‑On toggle -------------------------------------------------
+ if UI.LockOnBtn then
+  UI.LockOnBtn.MouseButton1Click:Connect(function()
+   State.LockOnEnabled = not State.LockOnEnabled
+   if not State.LockOnEnabled then State.LockedTarget = nil end
+   updateButtonStates()
+  end)
+ end
+
+ -- Aim Assist toggle -----------------------------------------------
+ if UI.AimBtn then
+  UI.AimBtn.MouseButton1Click:Connect(function()
+   State.AimEnabled = not State.AimEnabled
+   updateButtonStates()
+  end)
+ end
+
+ -- Aim Strength slider -----------------------------------------------
+ if UI.AimSliderBtn and UI.AimSliderBg then
+  local dragging = false
+
+  UI.AimSliderBtn.MouseButton1Down:Connect(function()
+   dragging = true
+  end)
+
+  UserInputService.InputEnded:Connect(function(inp)
+   if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+    dragging = false
+   end
+  end)
+
+  UserInputService.InputChanged:Connect(function(inp)
+   if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
+    local mousePos = UserInputService:GetMouseLocation()
+    local bgPos = UI.AimSliderBg.AbsolutePosition
+    local bgSize = UI.AimSliderBg.AbsoluteSize
+
+    local relX = math.clamp((mousePos.X - bgPos.X) / bgSize.X, 0, 1)
+    local val = UI.AimSliderRange.min + relX * (UI.AimSliderRange.max - UI.AimSliderRange.min)
+
+    State.AimStrength = val / 100
+    UI.AimSliderFill.Size = UDim2.new(relX,0,1,0)
+    UI.AimSliderBtn.Position = UDim2.new(relX,-8,0.5,-8)
+   end
+  end)
+ end
+
+ -- ESP toggle -------------------------------------------------------
+ if UI.ESPBtn then
+  UI.ESPBtn.MouseButton1Click:Connect(function()
+   State.ESPEnabled = not State.ESPEnabled
+   updateESP()
+   updateButtonStates()
+  end)
+ end
+
+ -- ESP Opposite toggle -----------------------------------------------
+ if UI.ESPOppBtn then
+  UI.ESPOppBtn.MouseButton1Click:Connect(function()
+   State.ESPOpposite = not State.ESPOpposite
+   updateESP()
+   updateButtonStates()
+  end)
+ end
+end
+
+-- -----------------------------------------------------------------
+-- Main loop: Lock‑On + Aim‑Assist
+-- -----------------------------------------------------------------
+local function startMainLoop()
+ RunService.RenderStepped:Connect(function()
+  -- Update lock‑on target
+  if State.LockOnEnabled then
+   State.LockedTarget = findNearestTarget()
+  else
+   State.LockedTarget = nil
+  end
+
+  -- Aim assist
+  if State.AimEnabled and State.LockedTarget then
+   local targetPos = State.LockedTarget.Position
+   local curCFrame = Camera.CFrame
+   local lookAt = CFrame.lookAt(curCFrame.Position, targetPos)
+   local smoothed = curCFrame:Lerp(lookAt, State.AimStrength * Config.CameraSmoothing)
+   Camera.CFrame = smoothed
+  end
+
+  -- ESP periodic refresh (half‑second interval)
+  if tick() % 0.5 < 0.016 then
+   updateESP()
+  end
+ end)
+end
+
+-- -----------------------------------------------------------------
+-- Initialise everything
+-- -----------------------------------------------------------------
+createUI()
+enableDragging()
+enableMinimize()
+enableButtons()
+updateButtonStates()
+startMainLoop()
+
+print("✅ SP UI loaded – all features ready!")
